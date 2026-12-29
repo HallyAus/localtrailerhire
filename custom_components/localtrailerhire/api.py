@@ -256,6 +256,9 @@ class SharetribeFlexAPI:
                     content_type,
                 )
 
+                if response.status == 429 or 500 <= response.status < 600:
+                    raise APIError(f"Authentication temporarily unavailable (HTTP {response.status})")
+
                 if response.status != 200:
                     _LOGGER.error(
                         "Password grant failed: status=%d",
@@ -293,6 +296,9 @@ class SharetribeFlexAPI:
                     response.status,
                     content_type,
                 )
+
+                if response.status == 429 or 500 <= response.status < 600:
+                    raise APIError(f"Authentication temporarily unavailable (HTTP {response.status})")
 
                 if response.status != 200:
                     _LOGGER.error(
