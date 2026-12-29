@@ -177,3 +177,21 @@ async def test_listing_discovery_deduplicates_and_unsubscribes_on_unload(
     coordinator.listings.append({"id": "listing-3", "title": "Third"})
     coordinator.notify()
     assert len(batches) == 2
+
+
+def test_source_outage_only_affects_dependent_sensors(monkeypatch):
+    sensor = _load_sensor_module(monkeypatch)
+    coordinator = _Coordinator()
+    entry = _Entry()
+    rating = sensor.RatingAverageSensor(coordinator, entry)
+    count = sensor.ReviewCountSensor(coordinator, entry)
+    profile = sensor.ProfileSensor(coordinator, entry)
+    listing = sensor.ListingStateSensor(coordinator, entry, "listing-1")
+    coordinator.fresh_sources = {"reviews"}
+    assert rating.available and count.available
+    assert not profile.available and not listing.available
+    coordinator.fresh_sources = {"profile", "listings"}
+    assert profile.available and listing.available
+    assert not rating.available and not count.available
+    coordinator.last_update_success = False
+    assert not profile.available and not listing.available

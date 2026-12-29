@@ -817,3 +817,12 @@ Contributions are welcome! Please open an issue or pull request on GitHub.
 
 Maintainers preparing a release or HACS default-list submission should follow
 the [HACS default submission checklist](docs/HACS_DEFAULT_SUBMISSION.md).
+
+### Provider identity and source outages
+
+Setup identifies the signed-in provider using the marketplace profile. Legacy
+entries adopt that ID after a successful profile lookup, retaining the same
+entry and booking history. If an account already belongs to another entry,
+setup stops before processing bookings. Verify the original account before
+reauthentication. Listing, profile and review sensors become unavailable
+independently when their respective requests fail.

@@ -58,6 +58,7 @@
       "unknown": "An unexpected error occurred"
     },
     "abort": {
+      "wrong_account": "Use the original provider account. Its history cannot be moved to another entry.",
       "already_configured": "This account is already configured",
       "reauth_successful": "Re-authentication was successful"
     }

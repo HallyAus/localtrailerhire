@@ -216,3 +216,88 @@ async def test_active_reply_scan_is_excluded_from_same_poll_archive_batch(
     assert scanned == {"active-1", "active-2"}
     assert api.calls == ["active-1", "active-2", "history-1", "history-2"]
     assert len(api.calls) == len(set(api.calls))
+
+
+@pytest.mark.asyncio
+async def test_provider_identity_and_duplicate_checks(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    mod = _load_integration(monkeypatch)
+    api = SimpleNamespace(get_current_user_id=AsyncMock(return_value="fixture"))
+    uid = await mod.async_provider_identity(api)
+    assert uid == "provider:fixture"
+    entry = SimpleNamespace(entry_id="one", unique_id="legacy")
+    entries = [entry]
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_entries=lambda domain: entries))
+    assert not mod.identity_conflict(hass, entry, uid)
+    entry.unique_id = uid
+    assert not mod.identity_conflict(hass, entry, uid)
+    assert mod.identity_conflict(hass, entry, "provider:other")
+    entries.append(SimpleNamespace(entry_id="two", unique_id=uid))
+    assert mod.identity_conflict(hass, entry, uid)
+    api.get_current_user_id.return_value = None
+    with pytest.raises(mod.APIError):
+        await mod.async_provider_identity(api)
+
+
+@pytest.mark.asyncio
+async def test_profile_and_reviews_recover_independently(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    mod = _load_integration(monkeypatch)
+    api = SimpleNamespace(
+        get_current_user=AsyncMock(side_effect=[mod.APIError("offline"), {"id": "fixture"}]),
+        get_reviews=AsyncMock(side_effect=[[], mod.APIError("offline")]),
+        get_own_listings=AsyncMock(side_effect=[[], mod.APIError("offline")]),
+        average_rating=lambda reviews: None,
+    )
+    coordinator = object.__new__(mod.LocalTrailerHireCoordinator)
+    coordinator.api = api
+    coordinator.fresh_sources = {"profile"}
+    await coordinator._refresh_provider_details()
+    assert coordinator.fresh_sources == {"listings", "reviews"}
+    await coordinator._refresh_provider_details()
+    assert coordinator.fresh_sources == {"profile"}
+
+
+@pytest.mark.asyncio
+async def test_config_flow_rejects_duplicates_and_wrong_account(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    integration = _load_integration(monkeypatch)
+
+    class AbortFlow(Exception):
+        pass
+
+    class Flow:
+        def __init_subclass__(cls, **kwargs):
+            pass
+
+    entries = _module("homeassistant.config_entries", ConfigFlow=Flow, OptionsFlow=object)
+    monkeypatch.setitem(sys.modules, entries.__name__, entries)
+    monkeypatch.setattr(sys.modules["homeassistant"], "config_entries", entries, raising=False)
+    monkeypatch.setattr(sys.modules["homeassistant.core"], "callback", lambda fn: fn, raising=False)
+    monkeypatch.setitem(sys.modules, "homeassistant.data_entry_flow", _module(
+        "homeassistant.data_entry_flow", FlowResult=dict, AbortFlow=AbortFlow
+    ))
+    source = Path(integration.__file__).parent / "config_flow.py"
+    spec = importlib.util.spec_from_file_location(integration.__name__ + ".config_flow", source)
+    flow_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(flow_module)
+    api = SimpleNamespace(authenticate=AsyncMock(), refresh_token="synthetic",
+                          get_current_user_id=AsyncMock(return_value="fixture"))
+    monkeypatch.setattr(flow_module, "SharetribeFlexAPI", Mock(return_value=api))
+    entry = SimpleNamespace(entry_id="one", unique_id="provider:other")
+    manager = SimpleNamespace(async_get_entry=Mock(return_value=entry), async_update_entry=Mock())
+    flow = flow_module.LocalTrailerHireConfigFlow()
+    flow.hass = SimpleNamespace(config_entries=manager)
+    flow.context = {"entry_id": "one"}
+    flow.async_abort = lambda reason: reason
+    flow.async_set_unique_id = AsyncMock()
+    flow._abort_if_unique_id_configured = Mock(side_effect=AbortFlow())
+    with pytest.raises(AbortFlow):
+        await flow.async_step_user({"refresh_token": "fixture"})
+    flow.async_set_unique_id.assert_awaited_once_with("provider:fixture")
+    result = await flow.async_step_reauth_confirm({"refresh_token": "fixture"})
+    assert result == "wrong_account"
+    manager.async_update_entry.assert_not_called()
