@@ -9,9 +9,11 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import callback
-from homeassistant.data_entry_flow import FlowResult
+from homeassistant.data_entry_flow import AbortFlow, FlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from . import async_provider_identity, identity_conflict
+from .api import APIError, AuthenticationError, SharetribeFlexAPI
 from .const import (
     CONF_ARCHIVE_MESSAGES,
     CONF_AUTO_REVIEW,
@@ -41,6 +43,18 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+async def _validate_account(session: Any, **kwargs: Any) -> tuple[str | None, str | None, str | None]:
+    """Use one session for authentication and account lookup."""
+    api = SharetribeFlexAPI(session=session, **kwargs)
+    try:
+        await api.authenticate()
+        return await async_provider_identity(api), api.refresh_token, None
+    except AuthenticationError:
+        return None, None, "invalid_auth"
+    except APIError:
+        return None, api.refresh_token, "cannot_connect"
 
 
 class LocalTrailerHireConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -73,12 +87,10 @@ class LocalTrailerHireConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if not has_password_creds and not has_refresh_token:
                 errors["base"] = "missing_credentials"
             else:
-                # Validate credentials - import here to avoid import-time issues
+                # Only create an entry once the provider confirms account identity.
                 try:
-                    from .api import validate_credentials
-
                     session = async_get_clientsession(self.hass)
-                    success, new_refresh_token, error_code = await validate_credentials(
+                    unique_id, new_refresh_token, error_code = await _validate_account(
                         session=session,
                         client_id=self._client_id,
                         username=self._username,
@@ -86,17 +98,11 @@ class LocalTrailerHireConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         refresh_token=self._refresh_token,
                     )
 
-                    if success:
+                    if unique_id:
                         # Store the refresh token from successful auth
                         if new_refresh_token:
                             self._refresh_token = new_refresh_token
 
-                        # Use the username (email) as the unique id — that's
-                        # the real per-provider identity. Falls back to a
-                        # refresh-token prefix when password auth wasn't used.
-                        unique_id = (
-                            self._username or (self._refresh_token or "")[:32] or self._client_id
-                        )
                         await self.async_set_unique_id(unique_id)
                         self._abort_if_unique_id_configured()
 
@@ -104,8 +110,10 @@ class LocalTrailerHireConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     else:
                         errors["base"] = error_code or "invalid_auth"
 
+                except AbortFlow:
+                    raise
                 except Exception as err:
-                    _LOGGER.exception("Unexpected error during config: %s", err)
+                    _LOGGER.error("Unexpected setup error: %s", type(err).__name__)
                     errors["base"] = "unknown"
 
         return self.async_show_form(
@@ -225,10 +233,8 @@ class LocalTrailerHireConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             try:
-                from .api import validate_credentials
-
                 session = async_get_clientsession(self.hass)
-                success, new_refresh_token, error_code = await validate_credentials(
+                unique_id, new_refresh_token, error_code = await _validate_account(
                     session=session,
                     client_id=LOCALTRAILERHIRE_CLIENT_ID,
                     username=user_input.get(CONF_USERNAME),
@@ -236,12 +242,14 @@ class LocalTrailerHireConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     refresh_token=user_input.get(CONF_REFRESH_TOKEN),
                 )
 
-                if success:
+                if unique_id:
                     # Update the config entry
                     entry = self.hass.config_entries.async_get_entry(
                         self.context.get("entry_id", "")
                     )
                     if entry:
+                        if identity_conflict(self.hass, entry, unique_id):
+                            return self.async_abort(reason="wrong_account")
                         data = dict(entry.data)
                         data[CONF_CLIENT_ID] = LOCALTRAILERHIRE_CLIENT_ID
                         if new_refresh_token:
@@ -253,14 +261,14 @@ class LocalTrailerHireConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         elif new_refresh_token:
                             data.pop(CONF_PASSWORD, None)
 
-                        self.hass.config_entries.async_update_entry(entry, data=data)
+                        self.hass.config_entries.async_update_entry(entry, data=data, unique_id=unique_id)
                         await self.hass.config_entries.async_reload(entry.entry_id)
                         return self.async_abort(reason="reauth_successful")
 
                 errors["base"] = error_code or "invalid_auth"
 
             except Exception as err:
-                _LOGGER.exception("Reauth error: %s", err)
+                _LOGGER.error("Reauth error: %s", type(err).__name__)
                 errors["base"] = "unknown"
 
         return self.async_show_form(

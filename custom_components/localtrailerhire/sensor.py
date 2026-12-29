@@ -239,7 +239,10 @@ class RatingAverageSensor(LocalTrailerHireBaseSensor):
     @property
     def available(self) -> bool:
         """Return True if entity is available."""
-        return self.coordinator.last_update_success
+        return (
+            self.coordinator.last_update_success
+            and "reviews" in self.coordinator.fresh_sources
+        )
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -278,7 +281,10 @@ class ReviewCountSensor(LocalTrailerHireBaseSensor):
     @property
     def available(self) -> bool:
         """Return True if entity is available."""
-        return self.coordinator.last_update_success
+        return (
+            self.coordinator.last_update_success
+            and "reviews" in self.coordinator.fresh_sources
+        )
 
 
 # =============================================================================
@@ -300,7 +306,10 @@ class ProfileSensor(LocalTrailerHireBaseSensor):
 
     @property
     def available(self) -> bool:
-        return self.coordinator.last_update_success
+        return (
+            self.coordinator.last_update_success
+            and "profile" in self.coordinator.fresh_sources
+        )
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -329,7 +338,10 @@ class AcceptanceRateSensor(LocalTrailerHireBaseSensor):
 
     @property
     def available(self) -> bool:
-        return self.coordinator.last_update_success
+        return (
+            self.coordinator.last_update_success
+            and "profile" in self.coordinator.fresh_sources
+        )
 
 
 class ResponseRateSensor(LocalTrailerHireBaseSensor):
@@ -348,7 +360,10 @@ class ResponseRateSensor(LocalTrailerHireBaseSensor):
 
     @property
     def available(self) -> bool:
-        return self.coordinator.last_update_success
+        return (
+            self.coordinator.last_update_success
+            and "profile" in self.coordinator.fresh_sources
+        )
 
 
 class AwaitingRepliesSensor(LocalTrailerHireBaseSensor):
@@ -1142,7 +1157,11 @@ class _BaseListingSensor(CoordinatorEntity[LocalTrailerHireCoordinator], SensorE
 
     @property
     def available(self) -> bool:
-        return self.coordinator.last_update_success and self._listing is not None
+        return (
+            self.coordinator.last_update_success
+            and "listings" in self.coordinator.fresh_sources
+            and self._listing is not None
+        )
 
 
 class ListingStateSensor(_BaseListingSensor):

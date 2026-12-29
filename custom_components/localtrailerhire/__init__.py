@@ -123,6 +123,24 @@ async def async_setup(hass: HomeAssistant, _config: dict[str, Any]) -> bool:
     return True
 
 
+async def async_provider_identity(api: SharetribeFlexAPI) -> str:
+    """Identify an authenticated account independently of login method or grant."""
+    provider = await api.get_current_user_id()
+    if not isinstance(provider, str) or not provider.strip():
+        raise APIError("Missing provider identity")
+    return f"provider:{provider.strip()}"
+
+
+def identity_conflict(hass: HomeAssistant, entry: ConfigEntry, unique_id: str) -> bool:
+    """Reject cross-account reauth and never merge two entries or their history."""
+    if (entry.unique_id or "").startswith("provider:") and entry.unique_id != unique_id:
+        return True
+    return any(
+        other.entry_id != entry.entry_id and other.unique_id == unique_id
+        for other in hass.config_entries.async_entries(DOMAIN)
+    )
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Local Trailer Hire from a config entry."""
     hass.data.setdefault(DOMAIN, {})
@@ -211,6 +229,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Test authentication
     try:
         await api.authenticate()
+        # Migrate only after a verified profile lookup, before any booking events.
+        # Token rotation is already persisted by the callback above.
+        if not (entry.unique_id or "").startswith("provider:"):
+            unique_id = await async_provider_identity(api)
+            if identity_conflict(hass, entry, unique_id):
+                from homeassistant.exceptions import ConfigEntryError
+
+                raise ConfigEntryError("Provider already configured in another entry")
+            hass.config_entries.async_update_entry(entry, unique_id=unique_id)
     except AuthenticationError as err:
         ir.async_create_issue(
             hass,
@@ -354,6 +381,7 @@ class LocalTrailerHireCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
         self._message_archive_lock = asyncio.Lock()
 
         # Listings cache (refreshed each update)
+        self.fresh_sources: set[str] = set()
         self.listings: list[dict[str, Any]] = []
 
         # Reviews cache (refreshed each update) + aggregate rating
@@ -375,6 +403,31 @@ class LocalTrailerHireCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
         self.newest_transaction_id: str | None = None
         self.confirmed_new_count: int = 0
         self.request_new_count: int = 0
+
+    async def _refresh_provider_details(self) -> None:
+        """Keep the last data for discovery, but mark failed sources unavailable."""
+        self.fresh_sources.clear()
+        # Refresh own_listings (best-effort; failures don't fail the update)
+        try:
+            self.listings = await self.api.get_own_listings()
+            self.fresh_sources.add("listings")
+        except (APIError, AuthenticationError) as err:
+            _LOGGER.warning("Failed to refresh own_listings: %s", type(err).__name__)
+
+        # Refresh provider profile (best-effort; also caches the user id)
+        try:
+            self.profile = await self.api.get_current_user()
+            self.fresh_sources.add("profile")
+        except (APIError, AuthenticationError) as err:
+            _LOGGER.warning("Failed to refresh profile: %s", type(err).__name__)
+
+        # Refresh reviews + aggregate rating (best-effort)
+        try:
+            self.reviews = await self.api.get_reviews()
+            self.average_rating = self.api.average_rating(self.reviews)
+            self.fresh_sources.add("reviews")
+        except (APIError, AuthenticationError) as err:
+            _LOGGER.warning("Failed to refresh reviews: %s", type(err).__name__)
 
     async def _async_update_data(self) -> list[dict[str, Any]]:
         """Fetch data from API with detailed debug logging."""
@@ -426,24 +479,7 @@ class LocalTrailerHireCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
             confirmed_count = await self._detect_confirmed_bookings(bookings)
             self.confirmed_new_count = confirmed_count
 
-            # Refresh own_listings (best-effort; failures don't fail the update)
-            try:
-                self.listings = await self.api.get_own_listings()
-            except (APIError, AuthenticationError) as err:
-                _LOGGER.warning("Failed to refresh own_listings: %s", err)
-
-            # Refresh provider profile (best-effort; also caches the user id)
-            try:
-                self.profile = await self.api.get_current_user()
-            except (APIError, AuthenticationError) as err:
-                _LOGGER.warning("Failed to refresh profile: %s", err)
-
-            # Refresh reviews + aggregate rating (best-effort)
-            try:
-                self.reviews = await self.api.get_reviews()
-                self.average_rating = self.api.average_rating(self.reviews)
-            except (APIError, AuthenticationError) as err:
-                _LOGGER.warning("Failed to refresh reviews: %s", err)
+            await self._refresh_provider_details()
 
             # Scan active bookings for unanswered customer messages (best-effort)
             try:
