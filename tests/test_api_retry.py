@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from lth_api import APIError, SharetribeFlexAPI
+from lth_api import APIError, AuthenticationError, SharetribeFlexAPI
 
 
 class _FakeResponse:
@@ -155,3 +155,35 @@ async def test_transition_retries_503_then_succeeds():
     )
     assert result["success"] is True
     assert session.request_count == 2
+
+
+@pytest.mark.parametrize("status", [429, 500, 503, 599])
+@pytest.mark.parametrize("refresh", [False, True])
+async def test_transient_grant_failure_keeps_authentication_retryable(status, refresh):
+    session = _FakeSession([_FakeResponse(status)])
+    api = SharetribeFlexAPI(
+        session=session,
+        client_id="fixture",
+        username="fixture",
+        password="fixture",
+        refresh_token="fixture" if refresh else None,
+    )
+    with pytest.raises(APIError):
+        await api.authenticate()
+    # A temporary refresh failure must not trigger a password grant.
+    assert session.request_count == 1
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+async def test_rejected_grant_still_requires_authentication(refresh):
+    session = _FakeSession([_FakeResponse(401)])
+    api = SharetribeFlexAPI(
+        session=session,
+        client_id="fixture",
+        username=None if refresh else "fixture",
+        password=None if refresh else "fixture",
+        refresh_token="fixture" if refresh else None,
+    )
+    with pytest.raises(AuthenticationError):
+        await api.authenticate()
+    assert session.request_count == 1
